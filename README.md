@@ -1,53 +1,60 @@
 # Pipe & Pedal
 
-Pipe & Pedal is a small explorer of the organ repertoire. It opens to a public-domain
-organ work with its opening bars engraved on the page. Hear them on a church-organ voice
-while the notes light up, both in the score and on a drawing of the console, then read
-about the piece and wander on to other works by the same composer. There is no quiz and
-no scoring: read it, hear it, and follow where it leads.
+An organ explorer. The page picks a famous, public-domain organ (or organ-adjacent)
+work at random and shows its opening bars as engraved notation. You can hear the passage
+played in a church-organ voicing (the notes highlight as they sound), read the facts and
+metadata, follow Wikipedia links for the piece and its composer, and click through to
+other pieces by the same person.
 
-Pipe & Pedal replaces the earlier *Name That Organ Piece* quiz that lived here.
+No accounts, no sign-in, nothing leaves your browser.
 
-**Try it live:** <https://financeprofessormckee.github.io/Name-That-Organ-Piece/>
+## How to use it
 
-## Use it
+- A piece loads on open (or from a `?piece=<id>` link). Read the opening bars, title,
+  composer, and metadata.
+- **▶ Hear it** (or <kbd>Space</kbd>) plays the passage with a follow-along highlight; it
+  needs an internet connection the first time, to fetch the instrument sounds.
+- Click or tap a note to start all voices from that point, in either score mode.
+  Repeated notes start at their first playback occurrence; tied continuations
+  start at the clicked note's printed position. **Hear it** starts from the beginning.
+- Under the score, a **console view** shows two manuals and a pedalboard, with the keys
+  lighting as the notes sound. Which staff is the pedal comes from the piece's own
+  engraving (its ABC `%%score` grouping); a piece with no pedal part shows the
+  pedalboard greyed out.
+- **Whole piece** opens a scrolling score with play/pause, seeking, and speed controls.
+  Audio prepares eight seconds ahead instead of mixing the entire piece before
+  playback. Changing registration preserves the current position and speed.
+- Desktop scores use up to 1200 pixels of page width; mobile keeps its compact
+  layout. Resizing during whole-piece playback preserves the current position.
+- **🎲 Another piece** (or <kbd>N</kbd>) picks a new random work.
+- **More by this composer** chips jump to a related piece; **← Back** retraces your path.
 
-- **▶ Hear it** (or <kbd>Space</kbd>) plays the passage and highlights each note as it
-  sounds.
-- **🎹 Whole piece** switches from the opening bars to the complete score, for pieces
-  that have one, with a player you can pause and scrub.
-- **The console view** under the score shows two manuals and a pedalboard, with the keys
-  lighting as they play. A piece with no pedal part shows the pedalboard greyed out.
-- **🎛 Stops** lets you draw your own registration from flues, reeds, and strings.
-  **Suggested registration** puts back the one chosen for the piece.
-- **Movements** and **More by** chips step to the other movements of the same work, or
-  to other pieces by the same composer.
-- **📚 Browse** lists all 183 pieces, with a search box and filters by composer and form.
-- **🎲 Another piece** (or <kbd>N</kbd>) chooses another work at random; **← Back**
-  retraces your path, and shareable `?piece=` links return to a piece you have visited.
+## Editing the repertoire
 
-Everything runs locally in your browser. There are no accounts, tracking, or
-recordings. The first time you play something, the page fetches the instrument sounds
-from the internet; after that, your browser keeps them.
+Content lives in two files:
 
-## Sources and rights
+- [`data/composers.js`](data/composers.js): one record per composer (`window.ORGAN_COMPOSERS`),
+  keyed by `composerId`: name, dates, nationality, Wikipedia URL, and a one-line blurb.
+- [`data/pieces.js`](data/pieces.js): one block per piece (`window.ORGAN_PIECES`): title,
+  `composerId`, catalogue number, key, year, form, tags, a Wikipedia URL (or `null` to fall
+  back to a generated search link), a fun fact, and the opening bars in **ABC notation**.
+  There's a cheat sheet at the top of the file.
 
-Every work is in the public domain, by more than two dozen composers, from Tallis and
-Titelouze through Buxtehude and Bach to Mendelssohn, Franck, and Widor. The notation is converted from engravings published by the
-[Mutopia Project](https://www.mutopiaproject.org/), [IMSLP](https://imslp.org/), and the
-[PDMX](https://pnlong.github.io/PDMX.website/) score collection, and each piece names
-its score source and license on screen. Those engravings carry their own licenses:
-public domain, CC0, CC BY, or CC BY-SA. Notation derived from a CC BY-SA engraving stays
-under that license. Every score in this release was checked against its source and its
-license before publication.
+> The opening bars shipped here are a **first-pass draft encoded from memory.** Replacing
+> them with verified incipits imported from public-domain scores is Phase 5 of
+> [`ROADMAP.md`](ROADMAP.md). Read that first before extending the app.
 
-Notation and playback come from [abcjs](https://abcjs.net), an MIT-licensed
-open-source library; its license notice is included in
-[`vendor/abcjs.LICENSE`](vendor/abcjs.LICENSE). This project is released under the
-[MIT License](LICENSE).
+## What's bundled
 
-## Found a mistake?
+- [`vendor/abcjs-basic-min.js`](vendor/abcjs-basic-min.js): the [abcjs](https://abcjs.net)
+  library (v6.4.4) that renders the notation, synthesizes playback, and drives the
+  follow-along note highlight (`ABCJS.TimingCallbacks`). One vendored file, so the page is
+  fully self-contained (no build step, no backend). abcjs is **MIT-licensed**; the notice
+  ships in [`vendor/abcjs.LICENSE`](vendor/abcjs.LICENSE).
 
-Corrections are welcome: a wrong note, a misattributed piece, a missing tie, or a
-playback that stumbles. Please [open an issue](https://github.com/financeprofessormckee/Name-That-Organ-Piece/issues)
-with the piece, the bar, what looks wrong, and the score you are comparing against.
+## Roadmap
+
+The plan lives in [`ROADMAP.md`](ROADMAP.md). Phases 0–4 (the explorer shell, playback +
+highlight, composer entities, Wikipedia links, and cross-navigation) are done, as is
+Phase 9 (the console view); Phase 5 (a large, verified public-domain repertoire) and
+Phase 6 (browse/filter + deploy) are next.

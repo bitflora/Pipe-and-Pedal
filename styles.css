@@ -35,6 +35,10 @@ body {
 }
 
 /* ---- Masthead ---- */
+@media (min-width: 900px) {
+  .console { max-width: 1200px; }
+}
+
 .masthead { text-align: center; }
 .masthead h1 {
   margin: 0;
@@ -115,7 +119,16 @@ body {
   padding-top: 10px;
   border-top: 1px solid var(--cream-edge);
 }
+.console-view { max-width: 674px; margin-left: auto; margin-right: auto; }
 .console-view:empty { display: none; }
+
+.full-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: #6b4a2e; }
+.full-transport input[type="range"] { flex: 1; min-width: 90px; accent-color: #8c6321; }
+.full-transport input[type="number"] { width: 64px; }
+.full-transport label, .full-clock, .full-status { font-size: 0.82rem; }
+.full-clock { font-variant-numeric: tabular-nums; }
+.full-status { flex-basis: 100%; min-height: 1em; }
+.full-transport :focus-visible { outline: 2px solid #8c6321; outline-offset: 3px; }
 .pp-console-svg { display: block; width: 100%; height: auto; }
 
 .pp-key { stroke: rgba(42, 20, 16, 0.45); stroke-width: 0.6; }
@@ -391,6 +404,12 @@ button.primary:hover { filter: brightness(1.06); }
 .browse-row-meta { font-size: 0.8rem; opacity: 0.75; }
 .browse-close { align-self: center; }
 
+.score-clickable { cursor: pointer; }
+.score-clickable .abcjs-notehead { pointer-events: bounding-box; }
+#score .abcjs-ledger { pointer-events: none; }
+.score-clickable:hover { color: #996319; }
+.score-play-hint { text-align: center; color: var(--ink); }
+
 /* ---- Footnotes ---- */
 .footnotes { width: 100%; text-align: center; }
 .source-note, .draft-note, .hint {
@@ -412,4 +431,6 @@ kbd {
 
 @media (max-width: 480px) {
   .meta-label { flex-basis: 92px; }
+  .score-tools { flex-wrap: wrap; }
+  .play-note { flex-basis: 100%; }
 }

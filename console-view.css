@@ -1,0 +1,46 @@
+/* Pipe & Pedal owns this walnut console skin; Keys & Scores reuses it. */
+.organ-console {
+  display: grid;
+  grid-template-columns: minmax(68px, 82px) minmax(0, 1fr) minmax(68px, 82px);
+  gap: 6px;
+  padding: 14px 10px 10px;
+  border: 2px solid #2e1c13;
+  border-radius: 15px 15px 9px 9px;
+  background: repeating-linear-gradient(4deg, #ffffff03 0 1px, transparent 1px 7px),
+    linear-gradient(100deg, #482c1e, #765035 22%, #4b3021 55%, #68432b);
+  box-shadow: inset 0 2px 0 #ba8b5866, 0 6px 12px #2a141025;
+}
+.organ-console-center { min-width: 0; align-self: center; }
+.organ-console-keys { display: block; width: 100%; height: auto; }
+.organ-board-label { fill: #ead5aa; font: 13px Georgia, serif; }
+.organ-key, .organ-pedal-front { transition: fill 70ms linear; }
+.organ-key.organ-key--lit { fill: #e7b54c; stroke: #fff0a9; stroke-width: 2; }
+.organ-key--black.organ-key--lit { fill: #da9434; }
+.organ-pedal-front { fill: #0b0907; }
+.organ-key--lit .organ-pedal-front { fill: #9f6723; }
+.organ-console--no-pedal .organ-key--pedal { opacity: 0.36; }
+.organ-jamb { display: flex; flex-direction: column; align-items: center; justify-content: space-evenly; gap: 9px; padding: 8px 0; }
+.organ-stop-knob {
+  display: grid; place-items: center; width: 66px; height: 66px; padding: 4px;
+  border: 1px solid #d1ad6b; border-radius: 50%; cursor: pointer;
+  background: linear-gradient(130deg, #eed498, #8b642d 48%, #d3ae69 75%, #67491e);
+  box-shadow: 0 4px 3px #160e0ba8, inset 0 1px 2px #fff2b3;
+  color: #35291c; font: 600 11px/1.15 "Segoe UI", system-ui, sans-serif;
+}
+.organ-stop-face {
+  display: grid; place-items: center; width: 100%; height: 100%; padding: 4px;
+  border-radius: 50%; background: radial-gradient(circle at 35% 25%, #fff9e9, #e2cc9f);
+  box-shadow: inset 0 0 0 1px #6b542c55;
+}
+.organ-stop-knob[aria-pressed="true"] { transform: translateY(-2px); box-shadow: 0 6px 0 #2c1a12, 0 8px 6px #160e0b99; }
+.organ-stop-knob[aria-pressed="true"] .organ-stop-face { background: radial-gradient(circle at 35% 25%, #fff5c9, #e0b158); box-shadow: inset 0 0 0 2px #734b19; }
+.organ-stop-knob:hover .organ-stop-face { box-shadow: inset 0 0 0 2px #7e582b; }
+.organ-stop-knob:focus-visible { outline: 3px solid #fff1ad; outline-offset: 4px; }
+.organ-console-caption { margin: 8px 0 0; color: #69583e; font: 11px/1.4 "Segoe UI", system-ui, sans-serif; text-align: center; }
+@media (max-width: 520px) {
+  .organ-console { grid-template-columns: 1fr 1fr; padding: 10px 7px; gap: 8px; }
+  .organ-console-center { grid-column: 1 / -1; grid-row: 1; }
+  .organ-jamb { flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 0; }
+  .organ-stop-knob { width: 52px; height: 52px; font-size: 9px; }
+}
+@media (prefers-reduced-motion: reduce) { .organ-key, .organ-pedal-front { transition: none; } }

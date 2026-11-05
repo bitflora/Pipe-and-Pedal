@@ -1,0 +1,414 @@
+"use strict";
+
+// Full-score sequencing is cheap; a minutes-long stereo mix is not. Keep the
+// reviewed abcjs sequence/timing, but synthesize/cache individual notes only
+// within a rolling eight-second window. Native sources share one audio clock.
+window.FullPlayback = (function () {
+  const LOOKAHEAD = 8, RELEASE = 0.2, CACHE_LIMIT = 32 * 1024 * 1024;
+  const sampleFallbacks = new Map(); // some FluidR3 organ MP3s are entirely silent
+
+  function secondsPerWhole(tune, audio) {
+    const meter = tune.getMeterFraction();
+    return tune.millisecondsPerMeasure(audio.tempo) / 1000 / (meter.num / meter.den);
+  }
+
+  function sequence(tune, stops) {
+    const audio = window.REGISTRATION.makeAudioTune(tune, stops).setUpAudio({});
+    const unit = secondsPerWhole(tune, audio);
+    const notes = [];
+    audio.tracks.forEach((track) => {
+      let instrument = 0;
+      track.forEach((n) => {
+        if (n.cmd === "program") instrument = n.instrument;
+        if (n.cmd !== "note" || n.duration <= 0) return;
+        const gap = Math.min(n.gap || 0, n.duration * 2 / 3);
+        notes.push({ ...n, instrument: n.instrument === undefined ? instrument : n.instrument,
+          start: Math.round(n.start * 1e6) / 1e6 * unit,
+          length: (Math.round((n.start + n.duration - gap) * 1e6) / 1e6 - Math.round(n.start * 1e6) / 1e6) * unit });
+      });
+    });
+    notes.sort((a, b) => a.start - b.start);
+    return { notes, duration: audio.totalDuration * unit, tempo: audio.tempo };
+  }
+
+  // abcjs's ordinary callbacks describe attacks/rests. Add actual releases and
+  // complete voice snapshots so seeking and held keys also work without a timer
+  // replaying the previous history. Registration does not change key pitches.
+  function timing(tune, tempo) {
+    const base = tune.setTiming(tempo, 0);
+    if (tune.playbackProfile === "bwv565") return base;
+    const raw = tune.setUpAudio({}), unit = secondsPerWhole(tune, raw);
+    const owners = new Map(), geometry = new Map(), moments = new Map();
+    (tune.lines || []).forEach((line) => (line.staff || []).forEach((staff, si) =>
+      (staff.voices || []).forEach((voice, vi) => voice.forEach((el) => {
+        if (el.el_type === "note") owners.set(el.startChar, { el, staff: si, key: si + ":" + vi });
+      }))));
+    function at(seconds) {
+      const key = Math.round(seconds * 1e6);
+      if (!moments.has(key)) moments.set(key, { seconds, starts: [], ends: [] });
+      return moments.get(key);
+    }
+    base.filter((e) => e.type !== "end").forEach((e) => {
+      at(e.milliseconds / 1000).source = e;
+      (e.startCharArray || []).forEach((sc, i) => geometry.set(sc, { ...e, elements: [e.elements[i] || []] }));
+    });
+    raw.tracks.forEach((track) => track.forEach((n) => {
+      if (n.cmd !== "note" || !owners.has(n.startChar)) return;
+      const note = { ...n, owner: owners.get(n.startChar) };
+      at(n.start * unit).starts.push(note);
+      at((n.start + n.duration - Math.min(n.gap || 0, n.duration * 2 / 3)) * unit).ends.push(note);
+    }));
+    const active = new Set(), result = [];
+    let last = base[0] || {};
+    [...moments.values()].sort((a, b) => a.seconds - b.seconds).forEach((m) => {
+      m.ends.forEach((n) => active.delete(n)); m.starts.forEach((n) => active.add(n));
+      if (m.source) last = m.source;
+      const voices = new Map(), refs = new Map();
+      active.forEach((n) => {
+        const owner = n.owner;
+        refs.set(owner.el.startChar, owner.el);
+        if (!voices.has(owner.key)) voices.set(owner.key, { key: owner.key, staff: owner.staff, pitches: [] });
+        voices.get(owner.key).pitches.push(n.pitch);
+      });
+      result.push({ ...last, type: "event", milliseconds: m.seconds * 1000,
+        measureStart: !!(m.source && m.source.measureStart),
+        startCharArray: [...refs.keys()], endCharArray: [...refs.values()].map((el) => el.endChar),
+        elements: refs.size ? [...refs.keys()].flatMap((sc) => (geometry.get(sc) || {}).elements || []) : (m.source ? m.source.elements : []),
+        performedVoices: [...voices.values()] });
+    });
+    result.push({ type: "end", milliseconds: raw.totalDuration * unit * 1000 });
+    return result;
+  }
+
+  function hasSignal(buffer) {
+    for (let c = 0; c < buffer.numberOfChannels; c++) {
+      const samples = buffer.getChannelData(c);
+      for (let i = 0; i < samples.length; i += 32) if (Math.abs(samples[i]) > 1e-6) return true;
+    }
+    return false;
+  }
+
+  // FluidR3 MP3s have finite duration and abcjs does not loop them. Only repair
+  // an organ sustain whose sound actually dies before its scheduled release.
+  // Preserve the attack, loop a steady interior section with crossfaded seams,
+  // then apply the same 200 ms release. Other instruments remain untouched.
+  function sustainOrgan(buffer, seconds, instrument, forceLoop = false) {
+    if (instrument !== 19 || seconds < 0.6) return buffer;
+    const rate = buffer.sampleRate, data = buffer.getChannelData(0), step = Math.max(1, Math.floor(rate * 0.02));
+    const energies = [];
+    for (let i = 0; i < Math.min(data.length, seconds * rate); i += step) {
+      let sum = 0;
+      for (let j = i; j < Math.min(i + step, data.length); j++) sum += data[j] * data[j];
+      energies.push(Math.sqrt(sum / step));
+    }
+    const peak = energies.reduce((maximum, value) => Math.max(maximum, value), 0);
+    if (!peak) return buffer;
+    let last = energies.length - 1;
+    while (last > 0 && energies[last] < peak * 0.02) last--;
+    const audibleEnd = (last + 1) * step / rate;
+    if ((!forceLoop && audibleEnd >= seconds - 0.1) || audibleEnd < 0.3) return buffer;
+    const loopEnd = Math.floor(audibleEnd * 0.65 * rate);
+    const loopStart = Math.floor(audibleEnd * 0.35 * rate);
+    const cross = Math.min(Math.floor(rate * 0.02), Math.floor((loopEnd - loopStart) / 4));
+    const period = loopEnd - loopStart - cross;
+    for (let c = 0; c < buffer.numberOfChannels; c++) {
+      const channel = buffer.getChannelData(c), original = channel.slice(loopStart, loopEnd);
+      for (let i = loopEnd - cross; i < channel.length; i++) {
+        const phase = (i - (loopEnd - cross)) % period;
+        let sample = original[phase];
+        if (phase < cross) {
+          const mix = phase / cross;
+          sample = original[period + phase] * (1 - mix) + original[phase] * mix;
+        }
+        const time = i / rate;
+        channel[i] = sample * (time <= seconds ? 1 : Math.max(0, 1 - (time - seconds) / RELEASE));
+      }
+    }
+    buffer.organSustainRepaired = true;
+    buffer.sustainLoopStart = (loopEnd - cross) / rate;
+    buffer.sustainLoopEnd = (loopEnd - cross + period) / rate;
+    return buffer;
+  }
+
+  async function renderNote(context, soundFontUrl, note, warp, onRepair) {
+    const requestedLength = note.length * 100 / warp;
+    // A pedal point can span minutes. Render at most eight seconds and loop its
+    // steady section in the source, rather than allocating a full-length note.
+    const length = onRepair ? requestedLength : Math.min(LOOKAHEAD, requestedLength);
+    const sampleKey = soundFontUrl + ":" + note.instrument + ":" + note.pitch;
+    const pitches = [sampleFallbacks.get(sampleKey) || note.pitch];
+    if (note.instrument === 19) for (let octaves = 1; octaves <= 3; octaves++) {
+      const pitch = note.pitch + (note.pitch >= 84 ? -12 : 12) * octaves;
+      if (pitch >= 21 && pitch <= 108 && !pitches.includes(pitch)) pitches.push(pitch);
+    }
+    let buffer, status, sampledPitch;
+    for (const pitch of pitches) {
+      const synth = new window.ABCJS.synth.CreateSynth();
+      status = await synth.init({ audioContext: context, millisecondsPerMeasure: 4000,
+        sequence: { tempo: 60, totalDuration: length / 4, tracks: [[
+          { cmd: "program", instrument: note.instrument, channel: 0 },
+          { ...note, pitch, cents: (note.cents || 0) + (note.pitch - pitch) * 100,
+            cmd: "note", start: 0, duration: length / 4, gap: 0 },
+        ]] }, options: { soundFontUrl } });
+      if (status.error && status.error.length) throw new Error("An instrument sample could not be loaded. Reload after checking your connection.");
+      await synth.prime(); buffer = synth.getAudioBuffer();
+      if (buffer && hasSignal(buffer)) { sampledPitch = pitch; break; }
+    }
+    if (sampledPitch === undefined) {
+      const error = new Error("An instrument sample is unavailable or silent. Reload and try again.");
+      error.sample = { pitch: note.pitch, instrument: note.instrument, seconds: length, status };
+      throw error;
+    }
+    const fallback = sampledPitch !== note.pitch;
+    if (fallback) { sampleFallbacks.set(sampleKey, sampledPitch); buffer.organSampleFallback = sampledPitch; }
+    const original = onRepair && note.instrument === 19 && (length >= 0.6 || fallback)
+      ? Array.from({ length: buffer.numberOfChannels }, (_, c) => fallback ? new Float32Array(buffer.length) : buffer.getChannelData(c).slice()) : null;
+    sustainOrgan(buffer, length, note.instrument, requestedLength > length);
+    if (original && (buffer.organSustainRepaired || fallback)) onRepair(buffer, original);
+    return buffer;
+  }
+
+  // Opening bars retain abcjs's mixed-buffer path. Add only the difference for
+  // genuinely expired organ samples; ordinary note attacks and mixing stay intact.
+  async function repairMix(mix, tune, stops, context, soundFontUrl, valid) {
+    const notes = sequence(tune, stops).notes.filter((n) => n.instrument === 19 && (n.length >= 0.6 || n.pitch >= 96 || n.pitch < 36));
+    const groups = new Map();
+    notes.forEach((n) => {
+      const key = [n.pitch, n.volume, n.cents || 0, n.length].join(":");
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(n);
+    });
+    const jobs = [...groups.values()]; let index = 0;
+    await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, async () => {
+      while (index < jobs.length && valid()) {
+        const group = jobs[index++];
+        await renderNote(context, soundFontUrl, group[0], 100, (buffer, original) => {
+          if (!valid()) return;
+          for (let c = 0; c < mix.numberOfChannels; c++) {
+            const target = mix.getChannelData(c), repaired = buffer.getChannelData(c);
+            group.forEach((n) => {
+              const start = Math.floor(n.start * mix.sampleRate);
+              for (let i = 0; i < repaired.length && start + i < target.length; i++) target[start + i] += repaired[i] - original[c][i];
+            });
+          }
+        });
+      }
+    }));
+  }
+
+  class Player {
+    constructor(tune, stops, context, soundFontUrl, callbacks = {}) {
+      this.context = context; this.soundFontUrl = soundFontUrl; this.callbacks = callbacks;
+      this.warp = 100; this.position = 0; this.running = false; this.loading = false; this.destroyed = false;
+      this.generation = 0; this.sources = new Set(); this.scheduled = new Set(); this.cache = new Map();
+      this.preparedUntil = 0; this.preparing = null; this.lastEvent = -1;
+      this.stats = { rendered: 0, peakBytes: 0, bytes: 0, firstReadyMs: 0 };
+      this.setScore(tune, stops);
+    }
+    setScore(tune, stops) {
+      const seq = sequence(tune, stops);
+      this.notes = seq.notes; this.duration = seq.duration;
+      this.events = timing(tune, seq.tempo);
+      this.lastEvent = -1;
+    }
+    get currentTime() {
+      return Math.min(this.duration, this.running ? this.position + Math.max(0, this.context.currentTime - this.anchor) * this.warp / 100 : this.position);
+    }
+    key(n) { return [n.instrument, n.pitch, n.volume, n.cents || 0, n.length, this.warp].join(":"); }
+    windowNotes(position, end) { return this.notes.filter((n) => n.start < end && n.start + n.length + RELEASE * this.warp / 100 > position); }
+    notify(status = "") { if (!this.destroyed && this.callbacks.onState) this.callbacks.onState(this, status); }
+    async prepare(position, token) {
+      const end = Math.min(this.duration, position + LOOKAHEAD * this.warp / 100);
+      const needed = this.windowNotes(position, end);
+      const jobs = [...new Map(needed.map((n) => [this.key(n), n])).entries()];
+      let index = 0;
+      // Bound concurrent offline renderers. Cancelled generations launch no more work.
+      await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, async () => {
+        while (index < jobs.length && token === this.generation && !this.destroyed) {
+          const [key, note] = jobs[index++];
+          if (!this.cache.has(key)) {
+            const entry = { buffer: null };
+            entry.promise = renderNote(this.context, this.soundFontUrl, note, this.warp).then((buffer) => {
+              if (token !== this.generation || this.destroyed) {
+                if (this.cache.get(key) === entry) this.cache.delete(key);
+                return null;
+              }
+              entry.buffer = buffer;
+              this.stats.rendered++;
+              this.stats.bytes += buffer.length * buffer.numberOfChannels * 4;
+              this.stats.peakBytes = Math.max(this.stats.peakBytes, this.stats.bytes);
+              return buffer;
+            }).catch((error) => { if (this.cache.get(key) === entry) this.cache.delete(key); throw error; });
+            this.cache.set(key, entry);
+          }
+          await this.cache.get(key).promise;
+        }
+      }));
+      if (token === this.generation && !this.destroyed) this.preparedUntil = Math.max(this.preparedUntil, end);
+    }
+    prune(position) {
+      const keep = new Set(this.windowNotes(position, position + LOOKAHEAD * this.warp / 100).map((n) => this.key(n)));
+      this.cache.forEach((entry, key) => {
+        if (entry.buffer && !keep.has(key)) {
+          this.stats.bytes -= entry.buffer.length * entry.buffer.numberOfChannels * 4;
+          this.cache.delete(key);
+        }
+      });
+      // Active/scheduled buffers are retained by sources; limit only reusable extras.
+      if (this.stats.bytes > CACHE_LIMIT) this.cache.forEach((entry, key) => {
+        if (this.stats.bytes > CACHE_LIMIT && entry.buffer && !this.windowNotes(position, position + 2 * this.warp / 100).some((n) => this.key(n) === key)) {
+          this.stats.bytes -= entry.buffer.length * entry.buffer.numberOfChannels * 4; this.cache.delete(key);
+        }
+      });
+    }
+    schedule() {
+      const position = this.currentTime, speed = this.warp / 100;
+      this.notes.forEach((n, i) => {
+        if (this.scheduled.has(i) || n.start >= this.preparedUntil || n.start + n.length + RELEASE * speed <= position) return;
+        const entry = this.cache.get(this.key(n));
+        if (!entry || !entry.buffer) return;
+        const source = this.context.createBufferSource(); source.buffer = entry.buffer;
+        const at = this.anchor + (n.start - this.position) / speed;
+        const now = this.context.currentTime;
+        let offset = Math.max(0, now - at);
+        if (n.instrument === 19 && n.length / speed > LOOKAHEAD && entry.buffer.sustainLoopEnd) {
+          source.loop = true;
+          source.loopStart = entry.buffer.sustainLoopStart; source.loopEnd = entry.buffer.sustainLoopEnd;
+          if (offset >= source.loopEnd) offset = source.loopStart + (offset - source.loopStart) % (source.loopEnd - source.loopStart);
+          const gain = this.context.createGain(); gain.connect(this.context.destination); source.connect(gain);
+          const end = at + n.length / speed;
+          gain.gain.setValueAtTime(Math.max(0, Math.min(1, (end + RELEASE - now) / RELEASE)), Math.max(now, end));
+          gain.gain.linearRampToValueAtTime(0, Math.max(now, end + RELEASE));
+          source.releaseGain = gain;
+          source.releaseAt = Math.max(now, end + RELEASE);
+        } else {
+          if (offset >= entry.buffer.duration) { this.scheduled.add(i); return; }
+          source.connect(this.context.destination);
+        }
+        source.onended = () => { this.sources.delete(source); source.disconnect(); if (source.releaseGain) source.releaseGain.disconnect(); };
+        this.sources.add(source); this.scheduled.add(i);
+        source.start(Math.max(now, at), offset);
+        if (source.releaseAt !== undefined) source.stop(source.releaseAt);
+      });
+    }
+    eventAt(position) {
+      let low = 0, high = this.events.length;
+      while (low < high) { const mid = (low + high) >> 1; if (this.events[mid].milliseconds <= position * 1000 + 0.001) low = mid + 1; else high = mid; }
+      return low - 1;
+    }
+    highlight(position) {
+      const index = this.eventAt(position);
+      if (index === this.lastEvent) return;
+      this.lastEvent = index;
+      if (this.callbacks.onEvent) this.callbacks.onEvent(index < 0 || this.events[index].type === "end" ? null : this.events[index]);
+    }
+    fail(error) {
+      this.lastError = error;
+      this.pause(); this.notify("Couldn't play: " + error.message);
+    }
+    async play() {
+      if (this.destroyed || this.running) return;
+      const token = ++this.generation, began = performance.now();
+      if (this.position >= this.duration) this.position = 0;
+      this.preparedUntil = this.position; this.lastEvent = -1;
+      this.loading = true; this.notify("Loading sound…");
+      try {
+        await this.context.resume();
+        // Let abandoned renderers settle before using shared cache entries.
+        if (this.preparing) await this.preparing.catch(() => {});
+        if (token !== this.generation || this.destroyed) return;
+        this.prune(this.position);
+        this.preparing = this.prepare(this.position, token);
+        await this.preparing;
+        if (token !== this.generation || this.destroyed) return;
+        this.preparing = null;
+        this.stats.firstReadyMs = performance.now() - began;
+        this.anchor = this.context.currentTime + 0.03; this.running = true; this.loading = false;
+        this.schedule(); this.highlight(this.position); this.notify();
+        this.interval = setInterval(() => this.tick(), 40);
+      } catch (error) { if (token === this.generation && !this.destroyed) this.fail(error); }
+    }
+    tick() {
+      if (!this.running) return;
+      const position = this.currentTime;
+      this.highlight(position); this.notify();
+      if (position >= this.duration) {
+        if (this.context.currentTime < this.anchor + (this.duration - this.position) * 100 / this.warp + RELEASE) return;
+        this.pause(); this.position = this.duration; this.notify();
+        if (this.callbacks.onFinished) this.callbacks.onFinished();
+        return;
+      }
+      if (!this.preparing && this.preparedUntil - position < 4 * this.warp / 100 && this.preparedUntil < this.duration) {
+        const token = this.generation;
+        this.prune(position);
+        const work = this.prepare(position, token);
+        this.preparing = work;
+        work.then(() => {
+          if (token === this.generation && this.running) { this.preparing = null; this.schedule(); }
+        }).catch((error) => { if (token === this.generation && !this.destroyed) this.fail(error); });
+      }
+      if (position >= this.preparedUntil - 0.05 && this.preparedUntil < this.duration) {
+        this.pause(); this.play(); // stop the clock while a slow connection buffers
+      }
+    }
+    pause() {
+      this.position = this.currentTime; this.running = false; this.loading = false; ++this.generation;
+      clearInterval(this.interval);
+      this.sources.forEach((source) => { try { source.stop(); source.disconnect(); if (source.releaseGain) source.releaseGain.disconnect(); } catch (_) {} });
+      this.sources.clear(); this.scheduled.clear(); this.notify();
+    }
+    async seek(fraction) {
+      const playing = this.running || this.loading;
+      this.pause(); this.position = Math.max(0, Math.min(this.duration, fraction * this.duration));
+      this.preparedUntil = this.position; this.lastEvent = -1;
+      this.highlight(this.position); this.prune(this.position); this.notify();
+      if (playing) await this.play();
+    }
+    async playFrom(seconds) {
+      if (this.destroyed || !Number.isFinite(seconds)) return;
+      // No await between cancellation and the new play generation: a later
+      // click must supersede this request even while samples are preparing.
+      this.pause();
+      this.position = Math.max(0, Math.min(this.duration, seconds));
+      this.preparedUntil = this.position; this.lastEvent = -1;
+      this.highlight(this.position); this.prune(this.position); this.notify();
+      await this.play();
+    }
+    async setWarp(warp) {
+      const playing = this.running || this.loading;
+      this.pause(); this.warp = Math.max(25, Math.min(300, Number(warp) || 100));
+      this.cache.clear(); this.stats.bytes = 0; this.preparedUntil = this.position;
+      this.notify(); if (playing) await this.play();
+    }
+    // Responsive re-engraving changes DOM/source references, not audio position.
+    rebind(tune, stops) { this.setScore(tune, stops); this.highlight(this.currentTime); }
+    destroy() { this.pause(); this.destroyed = true; this.cache.clear(); this.stats.bytes = 0; }
+  }
+
+  function mount(container, player) {
+    container.innerHTML = `<div class="full-transport">
+      <button type="button" class="ghost full-play">▶ Play</button>
+      <input class="full-seek" type="range" min="0" max="1000" value="0" aria-label="Playback position">
+      <span class="full-clock"></span>
+      <label>Speed <input class="full-speed" type="number" min="25" max="300" step="5" value="100" aria-label="Playback speed percent">%</label>
+      <span class="full-status" role="status" aria-live="polite"></span>
+    </div>`;
+    const play = container.querySelector(".full-play"), seek = container.querySelector(".full-seek");
+    const speed = container.querySelector(".full-speed"), status = container.querySelector(".full-status");
+    const clock = container.querySelector(".full-clock");
+    function format(seconds) { const s = Math.floor(seconds); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+    player.callbacks.onState = (p, message) => {
+      play.textContent = p.loading ? "■ Cancel" : p.running ? "❚❚ Pause" : "▶ Play";
+      play.setAttribute("aria-label", p.loading ? "Cancel loading" : p.running ? "Pause whole piece" : "Play whole piece");
+      if (document.activeElement !== seek) seek.value = Math.round(p.currentTime / p.duration * 1000) || 0;
+      seek.setAttribute("aria-valuetext", format(p.currentTime * 100 / p.warp) + " of " + format(p.duration * 100 / p.warp));
+      clock.textContent = format(p.currentTime * 100 / p.warp) + " / " + format(p.duration * 100 / p.warp);
+      speed.value = p.warp; status.textContent = message;
+    };
+    play.addEventListener("click", () => player.running || player.loading ? player.pause() : player.play());
+    seek.addEventListener("change", () => player.seek(Number(seek.value) / 1000));
+    speed.addEventListener("change", () => player.setWarp(speed.value));
+    player.notify();
+  }
+  return { Player, mount, sequence, timing, hasSignal, sustainOrgan, renderNote, repairMix };
+})();
