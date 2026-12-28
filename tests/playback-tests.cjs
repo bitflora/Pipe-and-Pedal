@@ -323,3 +323,26 @@ test("abcjs can read every note and tempo in the scores", () => {
     (window.ABCJS.parseOnly(abc)[0].warnings || []).some((warning) => /Unknown character ignored|Unknown character '!'/.test(warning)));
   same(unread.map(({ name }) => name), []);
 });
+
+/* ---- Hairpins ------------------------------------------------------------ */
+
+const volumes = (abc, piece) => FullPlayback.sequence(score(abc, piece), ["principal8"]).notes.map((note) => note.volume);
+
+test("a crescendo that crosses into the next system leaves the other voices alone", () => {
+  const abc = HEAD + "V:1\nC4|C!<(!DEF|\nG!<)!ABc|C4|]\nV:2\nE4|E4|\nE4|E4|]\n";
+  const tune = score(abc);
+  same(volumes(abc), plain(volumes(abc.replace(/!<[()]!/g, ""))));
+  const marks = tune.lines.flatMap((line) => line.staff.flatMap((staff) => staff.voices.flat()))
+    .flatMap((el) => el.decoration || []);
+  same(marks, ["crescendo(", "crescendo)"]); // still there to be drawn
+});
+
+test("a crescendo within one system still swells", () => {
+  const heard = volumes(HEAD + "C!<(!DE!<)!F|G4|]");
+  assert.ok(heard.at(-1) > heard[0], `${heard}`);
+});
+
+test("no score has notes too quiet to hear", () => {
+  const silent = scores.filter(({ piece, abc }) => volumes(abc, piece).some((volume) => volume < 10));
+  same(silent.map(({ name }) => name), []);
+});
