@@ -277,9 +277,40 @@ window.Playback = (function () {
     return tune;
   }
 
+  // abcjs looks for the end of a hairpin only within the system where it starts.
+  // One that crosses into the next system keeps changing the volume in other
+  // voices, until most of the piece is silent. Hide such hairpins while abcjs
+  // builds the audio, then restore the score.
+  function hideSplitHairpins(tune) {
+    const sequence = tune.setUpAudio;
+    tune.setUpAudio = function (options) {
+      const split = new Map(); // note -> the hairpin marks to hide on it
+      const hide = ({ el, mark }) => split.set(el, [...(split.get(el) || []), mark]);
+      (tune.lines || []).forEach((line) => (line.staff || []).forEach((staff) =>
+        (staff.voices || []).forEach((voice) => {
+          let open = null;
+          voice.forEach((el) => (el.decoration || []).forEach((mark) => {
+            if (!/^(crescendo|diminuendo)[()]$/.test(mark)) return;
+            if (mark.endsWith("(")) { if (open) hide(open); open = { el, mark }; }
+            else if (open) open = null;
+            else hide({ el, mark });
+          }));
+          if (open) hide(open);
+        })));
+      const saved = Array.from(split.keys(), (el) => [el, el.decoration]);
+      try {
+        split.forEach((marks, el) => { el.decoration = el.decoration.filter((mark) => !marks.includes(mark)); });
+        return sequence.call(this, options);
+      } finally {
+        saved.forEach(([el, decoration]) => { el.decoration = decoration; });
+      }
+    };
+    return tune;
+  }
+
   function prepare(tune, piece) {
     if (!tune) return tune;
-    if (piece.playbackProfile !== "bwv565") return exactTuplets(tune);
+    if (piece.playbackProfile !== "bwv565") return hideSplitHairpins(exactTuplets(tune));
     if (tune.playbackProfile === "bwv565") return tune;
     const notes = scoreNotes(tune);
     let performance = buildPerformance(plainAudio(tune, notes, {}), notes);
