@@ -528,10 +528,14 @@ window.FullPlayback = (function () {
     const marks = container.querySelector(".full-marks"), notice = container.querySelector(".full-notice");
     const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
     function format(seconds) { const s = Math.floor(seconds); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+    // The seek bar follows the music except during a drag, from its first move to
+    // the release, so it doesn't jump under the pointer. It keeps following while it
+    // has focus, so that an arrow key steps from where the music is.
+    let dragging = false;
     player.callbacks.onState = (p, message) => {
       play.textContent = p.loading ? "■ Cancel" : p.running ? "❚❚ Pause" : "▶ Play";
       play.setAttribute("aria-label", p.loading ? "Cancel loading" : p.running ? "Pause whole piece" : "Play whole piece");
-      if (document.activeElement !== seek) seek.value = Math.round(p.currentTime / p.duration * 1000) || 0;
+      if (!dragging) seek.value = Math.round(p.currentTime / p.duration * 1000) || 0;
       seek.setAttribute("aria-valuetext", format(p.currentTime * 100 / p.warp) + " of " + format(p.duration * 100 / p.warp));
       clock.textContent = format(p.currentTime * 100 / p.warp) + " / " + format(p.duration * 100 / p.warp);
       speed.value = p.warp; status.textContent = message;
@@ -541,7 +545,10 @@ window.FullPlayback = (function () {
       setText(notice, p.notice);
     };
     play.addEventListener("click", () => player.running || player.loading ? player.pause() : player.play());
+    seek.addEventListener("input", () => { dragging = true; });
+    seek.addEventListener("blur", () => { dragging = false; }); // after a drag that changed nothing
     seek.addEventListener("change", () => {
+      dragging = false;
       player.seek(Number(seek.value) / 1000);
       seek.value = Math.round(player.position / player.duration * 1000) || 0; // a repeat may have moved it
     });

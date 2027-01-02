@@ -209,6 +209,61 @@ test("the highlight finds what is sounding at any position", () => {
   assert.equal(p.events[p.eventAt(16)].type, "end");
 });
 
+/* ---- Whole piece: the seek bar -------------------------------------------- */
+
+// The transport's controls, with just enough of the page for mount(). The seek bar
+// is driven as a browser would: an arrow key fires "input" and then "change", and a
+// drag fires "input" at each move and "change" when it's let go.
+function transport() {
+  const page = { document: { activeElement: null } };
+  const element = () => ({
+    value: "", textContent: "", disabled: false, listeners: {},
+    setAttribute() {}, focus() { page.document.activeElement = this; },
+    addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+    fire(type) { (this.listeners[type] || []).forEach((listener) => listener({ type, target: this })); },
+  });
+  const elements = {};
+  const container = { innerHTML: "", querySelector: (selector) => (elements[selector] ||= element()) };
+  const app = loadApp(page);
+  const { player: p, audio } = app.player(FOUR_BARS);
+  app.window.FullPlayback.mount(container, p);
+  return { p, audio, seek: elements[".full-seek"] };
+}
+
+test("the seek bar keeps following the music after it is clicked", async () => {
+  const { p, audio, seek } = transport();
+  await p.playFrom(0);
+  seek.focus(); // clicking or tabbing to the bar gives it focus
+  audio.currentTime = p.anchor + 8; p.tick();
+  assert.equal(Number(seek.value), 500); // 8 of 16 seconds
+  p.destroy();
+});
+
+test("an arrow key on the seek bar steps from where the music is", async () => {
+  const { p, audio, seek } = transport();
+  await p.playFrom(0);
+  seek.focus();
+  audio.currentTime = p.anchor + 8; p.tick();
+  seek.value = String(Number(seek.value) + 1); seek.fire("input"); seek.fire("change"); // →
+  assert.ok(Math.abs(p.currentTime - 8.016) < 0.001, `at ${p.currentTime} s`);
+  p.destroy();
+});
+
+test("the seek bar doesn't move under a drag, and lands where it is let go", async () => {
+  const { p, audio, seek } = transport();
+  await p.playFrom(0);
+  seek.focus();
+  seek.value = "750"; seek.fire("input");
+  audio.currentTime = p.anchor + 2; p.tick();
+  assert.equal(Number(seek.value), 750);
+  seek.fire("change");
+  assert.equal(p.currentTime, 12);
+  while (!p.running) await new Promise((resolve) => setTimeout(resolve)); // the seek restarts playback
+  audio.currentTime = p.anchor + 2; p.tick();
+  assert.equal(Number(seek.value), 875); // following again: 14 of 16 seconds
+  p.destroy();
+});
+
 /* ---- Stops --------------------------------------------------------------- */
 
 const pitchesFor = (stops, abc = HEAD + "C4|]") =>

@@ -35,11 +35,13 @@ class FakeSynth {
   }
 }
 
-function loadApp() {
+// `globals` adds stand-ins for browser objects the scripts use, such as `document`.
+function loadApp(globals = {}) {
   const window = {};
   const context = vm.createContext({
     window, self: window, console, performance, setTimeout, clearTimeout,
     setInterval: () => 0, clearInterval() {}, // the tests call the player's tick() themselves
+    ...globals,
   });
   SCRIPTS.forEach((file) => {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), context, { filename: file });
